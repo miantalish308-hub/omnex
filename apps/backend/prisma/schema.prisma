@@ -1,0 +1,720 @@
+// Omnex Apparel ERP - Database Schema
+// This schema covers all modules: Material & Production, Barcode & Sales, Finance & Ledger
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================
+// USER MANAGEMENT & AUTHENTICATION
+// =====================================
+
+enum UserRole {
+  ADMIN
+  PRODUCTION_MANAGER
+  STORE_MANAGER
+  CUTTING_SUPERVISOR
+  PRINTING_EMBROIDERY_SUPERVISOR
+  SALES_DISPATCH_MANAGER
+  ACCOUNTS_FINANCE
+}
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  password      String
+  firstName     String
+  lastName      String
+  role          UserRole? // Keep for backward compatibility, will be deprecated
+  isActive      Boolean  @default(true)
+  lastLogin     DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  createdLedgerEntries LedgerEntry[] @relation("CreatedBy")
+  activityLogs         ActivityLog[]
+  userRoles            UserRoleAssignment[]
+
+  @@map("users")
+}
+
+model UserRoleAssignment {
+  id        String   @id @default(uuid())
+  userId    String
+  role      UserRole
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role])
+  @@index([userId])
+  @@map("user_role_assignments")
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  action      String
+  module      String
+  details     Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+// =====================================
+// VENDOR & CUSTOMER MANAGEMENT
+// =====================================
+
+enum EntityType {
+  CUSTOMER
+  VENDOR
+  BOTH
+}
+
+model Entity {
+  id            String     @id @default(uuid())
+  name          String
+  type          EntityType
+  contactPerson String?
+  phone         String?
+  email         String?
+  address       String?
+  gstNumber     String?
+  panNumber     String?
+  openingBalance Decimal   @default(0) @db.Decimal(15, 2)
+  currentBalance Decimal   @default(0) @db.Decimal(15, 2)
+  isActive      Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  // Relations
+  yarnPurchases      YarnPurchase[]
+  ledgerEntries      LedgerEntry[]
+  salesOrders        SalesOrder[]
+  shipments          Shipment[]
+  payments           Payment[]
+  cheques            Cheque[]
+
+  @@index([type])
+  @@map("entities")
+}
+
+// =====================================
+// A) MATERIAL & PRODUCTION MODULE
+// =====================================
+
+// 1. YARN MANAGEMENT
+
+model YarnPurchase {
+  id          String   @id @default(uuid())
+  vendorId    String
+  vendor      Entity   @relation(fields: [vendorId], references: [id])
+  billNumber  String
+  lotNumber   String
+  yarnType    String
+  weightKg    Decimal  @db.Decimal(10, 2)
+  ratePerKg   Decimal  @db.Decimal(10, 2)
+  totalAmount Decimal  @db.Decimal(15, 2)
+  purchaseDate DateTime
+  receivedDate DateTime?
+  status      String   @default("ORDERED") // ORDERED, RECEIVED, PARTIAL
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  yarnStock        YarnStock?
+  knittingIssuances KnittingIssuance[]
+
+  @@index([vendorId])
+  @@index([purchaseDate])
+  @@index([lotNumber])
+  @@map("yarn_purchases")
+}
+
+model YarnStock {
+  id              String       @id @default(uuid())
+  yarnPurchaseId  String       @unique
+  yarnPurchase    YarnPurchase @relation(fields: [yarnPurchaseId], references: [id])
+  lotNumber       String
+  yarnType        String
+  totalWeightKg   Decimal      @db.Decimal(10, 2)
+  issuedWeightKg  Decimal      @default(0) @db.Decimal(10, 2)
+  remainingKg     Decimal      @db.Decimal(10, 2)
+  location        String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([lotNumber])
+  @@map("yarn_stock")
+}
+
+// 2. KNITTING → DYEING → IN-HOUSE RECEIVING
+
+model KnittingIssuance {
+  id              String       @id @default(uuid())
+  yarnPurchaseId  String
+  yarnPurchase    YarnPurchase @relation(fields: [yarnPurchaseId], references: [id])
+  lotNumber       String
+  issuedKg        Decimal      @db.Decimal(10, 2)
+  issuedDate      DateTime
+  expectedOutputKg Decimal?    @db.Decimal(10, 2)
+  actualOutputKg  Decimal?     @db.Decimal(10, 2)
+  wastageKg       Decimal?     @db.Decimal(10, 2)
+  wastagePercent  Decimal?     @db.Decimal(5, 2)
+  status          String       @default("ISSUED") // ISSUED, IN_PROGRESS, COMPLETED
+  notes           String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  // Relations
+  knittingOutput KnittingOutput?
+
+  @@index([lotNumber])
+  @@index([issuedDate])
+  @@map("knitting_issuances")
+}
+
+model KnittingOutput {
+  id                  String           @id @default(uuid())
+  knittingIssuanceId  String           @unique
+  knittingIssuance    KnittingIssuance @relation(fields: [knittingIssuanceId], references: [id])
+  batchNumber         String           @unique
+  fabricType          String
+  receivedKg          Decimal          @db.Decimal(10, 2)
+  receivedDate        DateTime
+  qualityGrade        String?          // A, B, C
+  notes               String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  // Relations
+  dyeingProcess DyeingProcess?
+
+  @@index([batchNumber])
+  @@map("knitting_outputs")
+}
+
+model DyeingProcess {
+  id                String         @id @default(uuid())
+  knittingOutputId  String         @unique
+  knittingOutput    KnittingOutput @relation(fields: [knittingOutputId], references: [id])
+  batchNumber       String
+  colorName         String
+  colorCode         String?
+  sentKg            Decimal        @db.Decimal(10, 2)
+  sentDate          DateTime
+  receivedKg        Decimal?       @db.Decimal(10, 2)
+  receivedDate      DateTime?
+  wastageKg         Decimal?       @db.Decimal(10, 2)
+  wastagePercent    Decimal?       @db.Decimal(5, 2)
+  dyeingVendor      String?
+  status            String         @default("SENT") // SENT, IN_PROGRESS, RECEIVED
+  notes             String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  // Relations
+  fabricStock FabricStock?
+
+  @@index([batchNumber])
+  @@index([colorName])
+  @@map("dyeing_processes")
+}
+
+// 3. FABRIC STORE / INVENTORY
+
+model FabricStock {
+  id              String        @id @default(uuid())
+  dyeingProcessId String        @unique
+  dyeingProcess   DyeingProcess @relation(fields: [dyeingProcessId], references: [id])
+  lotNumber       String        @unique
+  fabricType      String
+  colorName       String
+  colorCode       String?
+  gsm             Int
+  totalKg         Decimal       @db.Decimal(10, 2)
+  issuedKg        Decimal       @default(0) @db.Decimal(10, 2)
+  remainingKg     Decimal       @db.Decimal(10, 2)
+  rackLocation    String?
+  status          String        @default("IN_STOCK") // IN_STOCK, LOW_STOCK, OUT_OF_STOCK
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  fabricIssuances FabricIssuance[]
+  fabricLedger    FabricLedger[]
+
+  @@index([lotNumber])
+  @@index([colorName])
+  @@index([gsm])
+  @@map("fabric_stock")
+}
+
+model FabricLedger {
+  id            String      @id @default(uuid())
+  fabricStockId String
+  fabricStock   FabricStock @relation(fields: [fabricStockId], references: [id])
+  transactionType String    // IN, OUT
+  quantity      Decimal     @db.Decimal(10, 2)
+  balanceAfter  Decimal     @db.Decimal(10, 2)
+  reference     String?     // Reference to cutting, printing, etc.
+  notes         String?
+  transactionDate DateTime  @default(now())
+  createdAt     DateTime    @default(now())
+
+  @@index([fabricStockId])
+  @@index([transactionDate])
+  @@map("fabric_ledger")
+}
+
+// 4. ARTICLE / SKU MANAGEMENT
+
+model Article {
+  id               String   @id @default(uuid())
+  articleNumber    String   @unique
+  articleName      String
+  description      String?
+  category         String?
+  targetQuantity   Int?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  articleVariants  ArticleVariant[]
+  cuttingOrders    CuttingOrder[]
+  bundlingBatches  BundlingBatch[]
+
+  @@index([articleNumber])
+  @@map("articles")
+}
+
+model ArticleVariant {
+  id            String   @id @default(uuid())
+  articleId     String
+  article       Article  @relation(fields: [articleId], references: [id])
+  colorName     String
+  colorCode     String?
+  sizeName      String
+  sku           String   @unique
+  barcode       String   @unique
+  producedQty   Int      @default(0)
+  rejectedQty   Int      @default(0)
+  stockQty      Int      @default(0)
+  soldQty       Int      @default(0)
+  fabricUsedKg  Decimal  @default(0) @db.Decimal(10, 2)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  cuttingOutputs    CuttingOutput[]
+  printingBatches   PrintingBatch[]
+  bundlingItems     BundlingItem[]
+  salesOrderItems   SalesOrderItem[]
+  stockMovements    StockMovement[]
+
+  @@index([articleId])
+  @@index([sku])
+  @@index([barcode])
+  @@map("article_variants")
+}
+
+// 5. CUTTING DEPARTMENT
+
+model FabricIssuance {
+  id            String      @id @default(uuid())
+  fabricStockId String
+  fabricStock   FabricStock @relation(fields: [fabricStockId], references: [id])
+  issuedTo      String      // CUTTING, PRINTING, EMBROIDERY, etc.
+  issuedKg      Decimal     @db.Decimal(10, 2)
+  issuedDate    DateTime
+  issuedBy      String?
+  reference     String?
+  notes         String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([fabricStockId])
+  @@index([issuedDate])
+  @@map("fabric_issuances")
+}
+
+model CuttingOrder {
+  id              String   @id @default(uuid())
+  articleId       String
+  article         Article  @relation(fields: [articleId], references: [id])
+  orderNumber     String   @unique
+  fabricIssuedKg  Decimal  @db.Decimal(10, 2)
+  cuttingDate     DateTime
+  status          String   @default("IN_PROGRESS") // IN_PROGRESS, COMPLETED
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  cuttingOutputs CuttingOutput[]
+
+  @@index([articleId])
+  @@index([orderNumber])
+  @@map("cutting_orders")
+}
+
+model CuttingOutput {
+  id               String         @id @default(uuid())
+  cuttingOrderId   String
+  cuttingOrder     CuttingOrder   @relation(fields: [cuttingOrderId], references: [id])
+  articleVariantId String
+  articleVariant   ArticleVariant @relation(fields: [articleVariantId], references: [id])
+  totalPieces      Int
+  rejectedPieces   Int
+  acceptedPieces   Int
+  fabricConsumedKg Decimal        @db.Decimal(10, 2)
+  completedDate    DateTime
+  notes            String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([cuttingOrderId])
+  @@index([articleVariantId])
+  @@map("cutting_outputs")
+}
+
+// 6. PRINTING & EMBROIDERY TRACKING
+
+model PrintingBatch {
+  id               String         @id @default(uuid())
+  articleVariantId String
+  articleVariant   ArticleVariant @relation(fields: [articleVariantId], references: [id])
+  batchNumber      String         @unique
+  processType      String         // PRINTING, EMBROIDERY, BOTH
+  piecesSent       Int
+  piecesReceived   Int            @default(0)
+  piecesRejected   Int            @default(0)
+  piecesPending    Int
+  vendorName       String?
+  sentDate         DateTime
+  expectedDate     DateTime?
+  receivedDate     DateTime?
+  status           String         @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED, DELAYED
+  notes            String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([articleVariantId])
+  @@index([batchNumber])
+  @@index([status])
+  @@map("printing_batches")
+}
+
+// 7. BUNDLING & FINAL PRODUCTION
+
+model BundlingBatch {
+  id            String   @id @default(uuid())
+  articleId     String
+  article       Article  @relation(fields: [articleId], references: [id])
+  batchNumber   String   @unique
+  bundlingDate  DateTime
+  status        String   @default("IN_PROGRESS") // IN_PROGRESS, COMPLETED
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  bundlingItems BundlingItem[]
+
+  @@index([articleId])
+  @@index([batchNumber])
+  @@map("bundling_batches")
+}
+
+model BundlingItem {
+  id               String         @id @default(uuid())
+  bundlingBatchId  String
+  bundlingBatch    BundlingBatch  @relation(fields: [bundlingBatchId], references: [id])
+  articleVariantId String
+  articleVariant   ArticleVariant @relation(fields: [articleVariantId], references: [id])
+  piecesSent       Int
+  piecesReceived   Int
+  finalRejects     Int
+  readyPieces      Int
+  completedDate    DateTime?
+  notes            String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([bundlingBatchId])
+  @@index([articleVariantId])
+  @@map("bundling_items")
+}
+
+// =====================================
+// B) BARCODE & SALES MODULE
+// =====================================
+
+model StockMovement {
+  id               String         @id @default(uuid())
+  articleVariantId String
+  articleVariant   ArticleVariant @relation(fields: [articleVariantId], references: [id])
+  movementType     String         // STOCK_IN, STOCK_OUT, SALE, RETURN, ADJUSTMENT
+  quantity         Int
+  balanceAfter     Int
+  reference        String?
+  scannedBarcode   String?
+  notes            String?
+  createdAt        DateTime       @default(now())
+
+  @@index([articleVariantId])
+  @@index([movementType])
+  @@index([createdAt])
+  @@map("stock_movements")
+}
+
+model SalesOrder {
+  id              String   @id @default(uuid())
+  customerId      String
+  customer        Entity   @relation(fields: [customerId], references: [id])
+  orderNumber     String   @unique
+  orderDate       DateTime
+  totalAmount     Decimal  @db.Decimal(15, 2)
+  discountAmount  Decimal  @default(0) @db.Decimal(15, 2)
+  netAmount       Decimal  @db.Decimal(15, 2)
+  status          String   @default("PENDING") // PENDING, DISPATCHED, DELIVERED, CANCELLED
+  paymentStatus   String   @default("UNPAID") // UNPAID, PARTIAL, PAID
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  salesOrderItems SalesOrderItem[]
+  dispatch        Dispatch?
+
+  @@index([customerId])
+  @@index([orderNumber])
+  @@index([orderDate])
+  @@map("sales_orders")
+}
+
+model SalesOrderItem {
+  id               String         @id @default(uuid())
+  salesOrderId     String
+  salesOrder       SalesOrder     @relation(fields: [salesOrderId], references: [id])
+  articleVariantId String
+  articleVariant   ArticleVariant @relation(fields: [articleVariantId], references: [id])
+  quantity         Int
+  unitPrice        Decimal        @db.Decimal(10, 2)
+  totalPrice       Decimal        @db.Decimal(15, 2)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([salesOrderId])
+  @@index([articleVariantId])
+  @@map("sales_order_items")
+}
+
+model Dispatch {
+  id            String     @id @default(uuid())
+  salesOrderId  String     @unique
+  salesOrder    SalesOrder @relation(fields: [salesOrderId], references: [id])
+  dispatchNumber String    @unique
+  dispatchDate  DateTime
+  vehicleNumber String?
+  driverName    String?
+  driverPhone   String?
+  status        String     @default("DISPATCHED") // DISPATCHED, IN_TRANSIT, DELIVERED
+  notes         String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@index([salesOrderId])
+  @@index([dispatchNumber])
+  @@map("dispatches")
+}
+
+// =====================================
+// C) BILLING, FINANCE & LEDGER MODULE
+// =====================================
+
+enum LedgerEntryType {
+  YARN_PURCHASE
+  SALE
+  PAYMENT_RECEIVED
+  PAYMENT_MADE
+  FABRIC_ISSUE
+  CASH_RECEIPT
+  CASH_PAYMENT
+  BANK_RECEIPT
+  BANK_PAYMENT
+  CHEQUE_PAYMENT
+  SHIPMENT_INVOICE
+  ADJUSTMENT
+  OPENING_BALANCE
+}
+
+model LedgerEntry {
+  id            String          @id @default(uuid())
+  entityId      String
+  entity        Entity          @relation(fields: [entityId], references: [id])
+  entryType     LedgerEntryType
+  debitAmount   Decimal         @default(0) @db.Decimal(15, 2)
+  creditAmount  Decimal         @default(0) @db.Decimal(15, 2)
+  balanceAfter  Decimal         @db.Decimal(15, 2)
+  reference     String?
+  description   String?
+  entryDate     DateTime
+  createdBy     String
+  creator       User            @relation("CreatedBy", fields: [createdBy], references: [id])
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([entityId])
+  @@index([entryType])
+  @@index([entryDate])
+  @@map("ledger_entries")
+}
+
+enum PaymentMode {
+  CASH
+  BANK
+  CHEQUE
+  UPI
+  CARD
+}
+
+model Payment {
+  id              String      @id @default(uuid())
+  entityId        String
+  entity          Entity      @relation(fields: [entityId], references: [id])
+  paymentType     String      // RECEIVED, MADE
+  paymentMode     PaymentMode
+  amount          Decimal     @db.Decimal(15, 2)
+  paymentDate     DateTime
+  billNumber      String?
+  billDocument    String?     // File path
+  reference       String?
+  description     String?
+  bankName        String?
+  transactionId   String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  cheque Cheque?
+
+  @@index([entityId])
+  @@index([paymentDate])
+  @@map("payments")
+}
+
+enum ChequeStatus {
+  PENDING
+  CLEARED
+  RETURNED
+  CANCELLED
+}
+
+model Cheque {
+  id            String       @id @default(uuid())
+  paymentId     String       @unique
+  payment       Payment      @relation(fields: [paymentId], references: [id])
+  entityId      String
+  entity        Entity       @relation(fields: [entityId], references: [id])
+  chequeNumber  String       @unique
+  bankName      String
+  chequeDate    DateTime
+  amount        Decimal      @db.Decimal(15, 2)
+  status        ChequeStatus @default(PENDING)
+  clearedDate   DateTime?
+  notes         String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([entityId])
+  @@index([chequeNumber])
+  @@index([status])
+  @@map("cheques")
+}
+
+model DailyFinancialReport {
+  id                String   @id @default(uuid())
+  reportDate        DateTime @unique
+  openingBalance    Decimal  @db.Decimal(15, 2)
+  cashReceipts      Decimal  @default(0) @db.Decimal(15, 2)
+  cashPayments      Decimal  @default(0) @db.Decimal(15, 2)
+  bankReceipts      Decimal  @default(0) @db.Decimal(15, 2)
+  bankPayments      Decimal  @default(0) @db.Decimal(15, 2)
+  chequePayments    Decimal  @default(0) @db.Decimal(15, 2)
+  closingBalance    Decimal  @db.Decimal(15, 2)
+  netPlusMinus      Decimal  @db.Decimal(15, 2)
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([reportDate])
+  @@map("daily_financial_reports")
+}
+
+model Shipment {
+  id              String   @id @default(uuid())
+  customerId      String
+  customer        Entity   @relation(fields: [customerId], references: [id])
+  shipmentNumber  String   @unique
+  shipmentDate    DateTime
+  items           Json     // Array of items with details
+  rate            Decimal  @db.Decimal(10, 2)
+  totalAmount     Decimal  @db.Decimal(15, 2)
+  invoiceNumber   String   @unique
+  invoiceDocument String?  // File path
+  status          String   @default("PENDING") // PENDING, SHIPPED, DELIVERED
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([customerId])
+  @@index([shipmentNumber])
+  @@index([invoiceNumber])
+  @@map("shipments")
+}
+
+model BankAccount {
+  id              String   @id @default(uuid())
+  accountName     String
+  accountNumber   String   @unique
+  bankName        String
+  ifscCode        String?
+  branchName      String?
+  accountType     String   // CURRENT, SAVINGS
+  openingBalance  Decimal  @db.Decimal(15, 2)
+  currentBalance  Decimal  @db.Decimal(15, 2)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("bank_accounts")
+}
+
+// =====================================
+// SYSTEM CONFIGURATION
+// =====================================
+
+model SystemConfig {
+  id          String   @id @default(uuid())
+  configKey   String   @unique
+  configValue String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("system_config")
+}
+
